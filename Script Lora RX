@@ -1,0 +1,56 @@
+import serial, time
+
+PORT = "COM7"
+BAUD = 57600
+
+def send(ser, line):
+    ser.write((line + "\r\n").encode())
+    out = ser.readline().decode(errors="ignore").strip()
+    print(line, "->", out)
+    return out
+
+with serial.Serial(PORT, BAUD, timeout=3) as ser:
+    for c in [
+        "mac pause",
+        "radio set mod lora",
+        "radio set freq 868100000",
+        "radio set sf sf7",
+        "radio set bw 125",
+        "radio set cr 4/5",
+        "radio set pwr 14",
+        "radio set crc on",
+        "radio set iqi off",
+    ]:
+        send(ser, c)
+
+    send(ser, "radio rx 0")  # arm once
+
+    try:
+        while True:
+            line = ser.readline().decode(errors="ignore").strip()
+            if not line:
+                continue
+
+            if line.startswith("radio_rx "):
+                hex_payload = line.split(" ", 1)[1]
+
+                # Optional: show RSSI/SNR for the last RX
+                rssi = send(ser, "radio get rssi")
+                snr  = send(ser, "radio get snr")
+                print(f"RECV HEX: {hex_payload} | RSSI: {rssi} dBm | SNR: {snr} dB")
+
+                # Build and send ACK: [seq][0x80|cmd][0x00]
+                pkt = bytes.fromhex(hex_payload)
+                if len(pkt) >= 3:
+                    seq, cmd = pkt[0], pkt[1]
+                    ack_hex = bytes([seq, 0x80 | (cmd & 0x7F), 0x00]).hex()
+                    send(ser, f"radio tx {ack_hex}")          # consume "ok"
+                    tx_done = ser.readline().decode(errors="ignore").strip()  # wait "radio_tx_ok"
+                    print("ACK done:", tx_done)
+
+                send(ser, "radio rx 0")  # re-arm after tx is fully done
+
+            elif line == "radio_err":
+                send(ser, "radio rx 0")  # re-arm
+    except KeyboardInterrupt:
+        print("\nBye!")
